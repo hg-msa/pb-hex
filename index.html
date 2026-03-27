@@ -1,0 +1,554 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Punjab Hex Election Map</title>
+  <link
+    rel="stylesheet"
+    href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+    integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY="
+    crossorigin=""
+  >
+  <style>
+    :root {
+      --bg: #f4efe3;
+      --panel: rgba(255, 252, 246, 0.97);
+      --ink: #1f1d18;
+      --muted: #66645c;
+      --accent: #9e4325;
+      --stroke: rgba(47, 39, 27, 0.32);
+    }
+    html, body, #map { height: 100%; margin: 0; }
+    body { font-family: Georgia, "Times New Roman", serif; color: var(--ink); }
+    .panel {
+      background: var(--panel);
+      border: 1px solid rgba(31, 29, 24, 0.12);
+      border-radius: 14px;
+      box-shadow: 0 10px 28px rgba(60, 45, 28, 0.14);
+      padding: 12px 14px;
+      max-width: 340px;
+      max-height: calc(100vh - 40px);
+      overflow: auto;
+    }
+    .title { font-size: 18px; font-weight: 700; margin-bottom: 6px; }
+    .meta, label, .note { color: var(--muted); font-size: 12px; line-height: 1.45; }
+    .control-row { margin-top: 10px; }
+    .control-row select, .control-row button {
+      width: 100%;
+      margin-top: 4px;
+      border: 1px solid rgba(31, 29, 24, 0.16);
+      border-radius: 8px;
+      padding: 7px 8px;
+      background: white;
+      color: var(--ink);
+      font-family: inherit;
+    }
+    .legend-swatch {
+      width: 16px;
+      height: 16px;
+      border-radius: 4px;
+      display: inline-block;
+      border: 1px solid rgba(0,0,0,0.18);
+      vertical-align: middle;
+      margin-right: 8px;
+    }
+    .legend-item { margin-top: 6px; font-size: 12px; color: var(--ink); }
+    .hex-tooltip {
+      background: rgba(255,252,246,0.97);
+      border: 1px solid rgba(31,29,24,0.16);
+      border-radius: 12px;
+      box-shadow: 0 10px 28px rgba(60,45,28,0.14);
+      color: var(--ink);
+      padding: 10px 12px;
+    }
+    .tooltip-title, .details-title { font-weight: 700; margin-bottom: 6px; font-size: 14px; }
+    .tooltip-row, .details-row { font-size: 12px; line-height: 1.45; margin-top: 4px; }
+    .detail-card {
+      width: 340px;
+      max-width: calc(100vw - 28px);
+    }
+    .detail-card .details-title { margin-bottom: 8px; }
+    .control-panel { max-width: 340px; }
+    .details-table {
+      width: 100%;
+      border-collapse: collapse;
+      margin-top: 8px;
+      font-size: 12px;
+    }
+    .details-table th, .details-table td {
+      padding: 4px 0;
+      border-bottom: 1px solid rgba(31, 29, 24, 0.08);
+      text-align: left;
+      vertical-align: top;
+    }
+    .details-table th:last-child, .details-table td:last-child { text-align: right; }
+    .details-table th:nth-child(2), .details-table td:nth-child(2),
+    .details-table th:nth-child(3), .details-table td:nth-child(3),
+    .details-table th:nth-child(4), .details-table td:nth-child(4) { text-align: right; }
+    .party-chip {
+      display: inline-block;
+      width: 10px;
+      height: 10px;
+      border-radius: 999px;
+      margin-right: 6px;
+      vertical-align: middle;
+    }
+  </style>
+</head>
+<body>
+  <div id="map"></div>
+  <script
+    src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
+    integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo="
+    crossorigin=""
+  ></script>
+  <script src="./punjab_election_data.js"></script>
+  <script>
+    const payload = window.PUNJAB_ELECTION_DATA;
+    const map = L.map("map", { preferCanvas: true, zoomSnap: 0.25 });
+    map.createPane("acPane");
+    map.getPane("acPane").style.zIndex = 410;
+    map.createPane("hexPane");
+    map.getPane("hexPane").style.zIndex = 420;
+    L.tileLayer("https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png", {
+      subdomains: "abcd",
+      maxZoom: 20,
+      attribution: "&copy; OpenStreetMap contributors &copy; CARTO"
+    }).addTo(map);
+
+    const PARTY_COLORS = {
+      INC: "#1f5aa6",
+      SAD: "#7b3fb7",
+      AAP: "#f0c419",
+      AAAP: "#f0c419",
+      BJP: "#e67e22"
+    };
+
+    const years = payload.meta.years;
+    let currentYear = years[years.length - 1];
+    let currentView = "majority";
+    let currentParty = payload.meta.default_party;
+    let selectedHexKey = null;
+    let selectedAcCode = null;
+
+    function canonicalParty(party) {
+      const value = String(party || "").trim().toUpperCase();
+      if (value === "AAAP") return "AAP";
+      return value;
+    }
+
+    function formatInt(value) {
+      return new Intl.NumberFormat("en-IN").format(value || 0);
+    }
+
+    function formatPct(value) {
+      return `${((value || 0) * 100).toFixed(1)}%`;
+    }
+
+    function hashColor(text) {
+      let hash = 0;
+      const source = String(text || "NA");
+      for (let i = 0; i < source.length; i += 1) {
+        hash = ((hash << 5) - hash) + source.charCodeAt(i);
+        hash |= 0;
+      }
+      const hue = Math.abs(hash) % 360;
+      return `hsl(${hue} 58% 56%)`;
+    }
+
+    function partyColor(party) {
+      return PARTY_COLORS[canonicalParty(party)] || hashColor(party);
+    }
+
+    function marginColor(value) {
+      if (value >= 0.3) return "#125a73";
+      if (value >= 0.2) return "#2f86a6";
+      if (value >= 0.1) return "#6bb8c8";
+      if (value >= 0.05) return "#b7ddd4";
+      return "#efe6cf";
+    }
+
+    function shareColor(value) {
+      if (value >= 0.5) return "#5b1f1f";
+      if (value >= 0.35) return "#933131";
+      if (value >= 0.2) return "#c65a36";
+      if (value >= 0.1) return "#e49b61";
+      if (value > 0) return "#f5d0a6";
+      return "#f0ede7";
+    }
+
+    function getHexKey(feature) {
+      const props = feature.properties;
+      return `${props.hex_id || ""}|${props.dominant_ac_code}|${props.pincode}`;
+    }
+
+    function getResult(feature) {
+      return feature.properties.results[currentYear] || null;
+    }
+
+    function getAcSummary(acCode) {
+      const summaries = payload.ac_summaries[currentYear] || {};
+      return summaries[String(acCode)] || null;
+    }
+
+    function getFillColor(feature) {
+      const result = getResult(feature);
+      if (!result) return "#d9d6cf";
+      if (currentView === "majority") return partyColor(result.winner_party);
+      if (currentView === "margin") return marginColor(result.margin_share);
+      return shareColor((result.party_shares || {})[currentParty] || 0);
+    }
+
+    function tooltipHtml(feature) {
+      const props = feature.properties;
+      const result = getResult(feature);
+      if (!result) {
+        return `
+          <div class="tooltip-title">${props.pincode} · ${props.dominant_ac_name}</div>
+          <div class="tooltip-row">No election result matched for ${currentYear}.</div>
+        `;
+      }
+      return `
+        <div class="tooltip-title">${props.pincode} · ${props.dominant_ac_name}</div>
+        <div class="tooltip-row"><strong>Winner:</strong> ${result.winner_party}</div>
+        <div class="tooltip-row"><strong>Margin:</strong> ${formatInt(result.margin_votes)} (${formatPct(result.margin_share)})</div>
+        <div class="tooltip-row"><strong>Booths:</strong> ${formatInt(result.booth_count)}</div>
+      `;
+    }
+
+    function partyRowsHtml(rows) {
+      if (!rows || !rows.length) return `<div class="note">No party rows available.</div>`;
+      return `
+        <table class="details-table">
+          <thead>
+            <tr>
+              <th>Party</th>
+              <th>Votes</th>
+              <th>Share</th>
+              <th>Booths</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${rows.map(row => `
+              <tr>
+                <td><span class="party-chip" style="background:${partyColor(row.party)}"></span>${row.party}</td>
+                <td>${formatInt(row.votes)}</td>
+                <td>${formatPct(row.share)}</td>
+                <td>${formatInt(row.booths)}</td>
+              </tr>
+            `).join("")}
+          </tbody>
+        </table>
+      `;
+    }
+
+    function selectedHexFeature() {
+      let found = null;
+      hexLayer.eachLayer(layer => {
+        if (!found && getHexKey(layer.feature) === selectedHexKey) {
+          found = layer.feature;
+        }
+      });
+      return found;
+    }
+
+    function renderAcDetails() {
+      if (selectedAcCode) {
+        const summary = getAcSummary(selectedAcCode);
+        const hexCount = payload.meta.hex_count_by_ac[String(selectedAcCode)] || 0;
+        if (summary) {
+          acDetailsBox.innerHTML = `
+            <div class="details-title">AC Detail</div>
+            <div class="details-row"><strong>AC:</strong> ${summary.ac_name} (${summary.ac_code})</div>
+            <div class="details-row"><strong>Matched Hexes:</strong> ${formatInt(hexCount)}</div>
+            <div class="details-row"><strong>Booths:</strong> ${formatInt(summary.booth_count)}</div>
+            <div class="details-row"><strong>Winner:</strong> ${summary.winner_party}</div>
+            <div class="details-row"><strong>Margin:</strong> ${formatInt(summary.margin_votes)} (${formatPct(summary.margin_share)})</div>
+            <div class="details-row"><strong>Total Votes:</strong> ${formatInt(summary.total_votes)}</div>
+            <div class="details-row"><strong>Party-wise AC summary</strong></div>
+            ${partyRowsHtml(summary.party_details)}
+          `;
+          return;
+        }
+        const feature = payload.official_ac_boundaries.features.find(item => String(item.properties.ac_code) === String(selectedAcCode));
+        acDetailsBox.innerHTML = `
+          <div class="details-title">AC Detail</div>
+          <div class="details-row"><strong>AC:</strong> ${feature ? feature.properties.ac_name : selectedAcCode}</div>
+          <div class="note">No matched Form 20 rows were joined for ${currentYear}, but the official AC boundary is selectable.</div>
+        `;
+        return;
+      }
+
+      acDetailsBox.innerHTML = `
+        <div class="details-title">AC Detail</div>
+        <div class="note">Click an AC boundary to pin a constituency summary here.</div>
+      `;
+    }
+
+    function renderHexDetails() {
+      if (selectedHexKey) {
+        const feature = selectedHexFeature();
+        if (feature) {
+          const props = feature.properties;
+          const result = getResult(feature);
+          hexDetailsBox.innerHTML = `
+            <div class="details-title">Hex Detail</div>
+            <div class="details-row"><strong>Pincode:</strong> ${props.pincode}</div>
+            <div class="details-row"><strong>AC:</strong> ${props.dominant_ac_name} (${props.dominant_ac_code})</div>
+            <div class="details-row"><strong>PO Locations:</strong> ${formatInt(props.po_count)}</div>
+            <div class="details-row"><strong>Booths:</strong> ${formatInt(result ? result.booth_count : 0)}</div>
+            <div class="details-row"><strong>Winner:</strong> ${result ? result.winner_party : "NA"}</div>
+            <div class="details-row"><strong>Margin:</strong> ${result ? `${formatInt(result.margin_votes)} (${formatPct(result.margin_share)})` : "NA"}</div>
+            <div class="details-row"><strong>Total Votes:</strong> ${result ? formatInt(result.total_votes) : "NA"}</div>
+            <div class="details-row"><strong>Party-wise rows inside this hex</strong></div>
+            ${result ? partyRowsHtml(result.party_details) : `<div class="note">No matched result rows.</div>`}
+            <div class="note">Booth counts are carried from the source pincode-part result rows.</div>
+          `;
+          return;
+        }
+      }
+
+      hexDetailsBox.innerHTML = `
+        <div class="details-title">Hex Detail</div>
+        <div class="note">Click a hex to inspect its pincode-level booths and votes.</div>
+      `;
+    }
+
+    function hexStyle(feature) {
+      const isSelectedHex = selectedHexKey && getHexKey(feature) === selectedHexKey;
+      const isAcFocus = !selectedAcCode || String(feature.properties.dominant_ac_code) === String(selectedAcCode);
+      return {
+        color: isSelectedHex ? "#211d18" : "rgba(47, 39, 27, 0.32)",
+        weight: isSelectedHex ? 1.6 : 0.45,
+        fillColor: getFillColor(feature),
+        fillOpacity: isAcFocus ? 0.84 : 0.2
+      };
+    }
+
+    function acStyle(feature) {
+      const isSelected = selectedAcCode && String(feature.properties.ac_code) === String(selectedAcCode);
+      return {
+        color: isSelected ? "#211d18" : "#5c5240",
+        weight: isSelected ? 2.2 : 1.1,
+        dashArray: isSelected ? null : "4 3",
+        fillColor: isSelected ? "#211d18" : "#000000",
+        fillOpacity: isSelected ? 0.05 : 0
+      };
+    }
+
+    const hexLayer = L.geoJSON(payload.hexes, {
+      pane: "hexPane",
+      style: hexStyle,
+      onEachFeature(feature, layer) {
+        layer.bindTooltip(() => tooltipHtml(feature), { sticky: true, className: "hex-tooltip" });
+        layer.on("click", () => {
+          selectedHexKey = getHexKey(feature);
+          refreshMapState();
+        });
+      }
+    }).addTo(map);
+
+    const officialAcLayer = L.geoJSON(payload.official_ac_boundaries, {
+      pane: "acPane",
+      style: acStyle,
+      onEachFeature(feature, layer) {
+        layer.on("click", () => {
+          selectedAcCode = String(feature.properties.ac_code);
+          selectedHexKey = null;
+          refreshMapState();
+          map.fitBounds(layer.getBounds().pad(0.06));
+        });
+      }
+    }).addTo(map);
+
+    let selectedAcHighlightLayer = null;
+
+    map.fitBounds(officialAcLayer.getBounds().pad(0.02));
+
+    function refreshHexLayer() {
+      hexLayer.eachLayer(layer => {
+        layer.setStyle(hexStyle(layer.feature));
+      });
+    }
+
+    function refreshAcLayer() {
+      if (selectedAcCode) {
+        if (map.hasLayer(officialAcLayer)) {
+          map.removeLayer(officialAcLayer);
+        }
+        if (selectedAcHighlightLayer) {
+          map.removeLayer(selectedAcHighlightLayer);
+          selectedAcHighlightLayer = null;
+        }
+        const selectedFeature = payload.official_ac_boundaries.features.find(
+          item => String(item.properties.ac_code) === String(selectedAcCode)
+        );
+        if (selectedFeature) {
+          selectedAcHighlightLayer = L.geoJSON(selectedFeature, {
+            pane: "acPane",
+            interactive: false,
+            style: acStyle
+          }).addTo(map);
+        }
+        return;
+      }
+
+      if (selectedAcHighlightLayer) {
+        map.removeLayer(selectedAcHighlightLayer);
+        selectedAcHighlightLayer = null;
+      }
+      if (!map.hasLayer(officialAcLayer)) {
+        officialAcLayer.addTo(map);
+      }
+      officialAcLayer.eachLayer(layer => {
+        layer.setStyle(acStyle(layer.feature));
+      });
+    }
+
+    function renderLegend() {
+      if (currentView === "majority") {
+        const top = payload.meta.top_parties_by_year[currentYear] || [];
+        legendBox.innerHTML = `<div class="meta">Top parties in ${currentYear}</div>` +
+          top.map(party => `<div class="legend-item"><span class="legend-swatch" style="background:${partyColor(party)}"></span>${party}</div>`).join("");
+        return;
+      }
+      if (currentView === "margin") {
+        legendBox.innerHTML = `
+          <div class="meta">Margin as share of total votes</div>
+          <div class="legend-item"><span class="legend-swatch" style="background:#125a73"></span>30%+</div>
+          <div class="legend-item"><span class="legend-swatch" style="background:#2f86a6"></span>20% to 30%</div>
+          <div class="legend-item"><span class="legend-swatch" style="background:#6bb8c8"></span>10% to 20%</div>
+          <div class="legend-item"><span class="legend-swatch" style="background:#b7ddd4"></span>5% to 10%</div>
+          <div class="legend-item"><span class="legend-swatch" style="background:#efe6cf"></span>Below 5%</div>
+        `;
+        return;
+      }
+      legendBox.innerHTML = `
+        <div class="meta">${currentParty} vote share in ${currentYear}</div>
+        <div class="legend-item"><span class="legend-swatch" style="background:#5b1f1f"></span>50%+</div>
+        <div class="legend-item"><span class="legend-swatch" style="background:#933131"></span>35% to 50%</div>
+        <div class="legend-item"><span class="legend-swatch" style="background:#c65a36"></span>20% to 35%</div>
+        <div class="legend-item"><span class="legend-swatch" style="background:#e49b61"></span>10% to 20%</div>
+        <div class="legend-item"><span class="legend-swatch" style="background:#f5d0a6"></span>Below 10%</div>
+      `;
+    }
+
+    function refreshPartyOptions() {
+      const parties = payload.meta.parties_by_year[currentYear] || [];
+      partySelect.innerHTML = "";
+      parties.forEach(party => {
+        const option = document.createElement("option");
+        option.value = party;
+        option.textContent = party || "Unknown";
+        if (party === currentParty) option.selected = true;
+        partySelect.appendChild(option);
+      });
+      if (!parties.includes(currentParty)) {
+        currentParty = parties[0] || "";
+        partySelect.value = currentParty;
+      }
+    }
+
+    function refreshMapState() {
+      refreshHexLayer();
+      refreshAcLayer();
+      renderLegend();
+      renderAcDetails();
+      renderHexDetails();
+    }
+
+    const control = L.control({ position: "topleft" });
+    control.onAdd = function () {
+      const div = L.DomUtil.create("div", "panel control-panel");
+      div.innerHTML = `
+        <div class="title">Punjab Hex Election Map</div>
+        <div class="meta">Hexes are joined to pincode-part Form 20 rows. Click hexes for pincode detail, or select an official AC boundary for constituency-level detail.</div>
+        <div class="control-row">
+          <label for="yearSelect">Year</label>
+          <select id="yearSelect"></select>
+        </div>
+        <div class="control-row">
+          <label for="viewSelect">View</label>
+          <select id="viewSelect">
+            <option value="majority">Majority Party</option>
+            <option value="margin">Margin</option>
+            <option value="party_share">Party-wise Vote Share</option>
+          </select>
+        </div>
+        <div class="control-row" id="partyRow">
+          <label for="partySelect">Party</label>
+          <select id="partySelect"></select>
+        </div>
+        <div class="control-row">
+          <button id="clearSelectionBtn" type="button">Clear Selection</button>
+        </div>
+        <div class="control-row" id="legendBox"></div>
+      `;
+      return div;
+    };
+    control.addTo(map);
+
+    const acDetailControl = L.control({ position: "topright" });
+    acDetailControl.onAdd = function () {
+      const div = L.DomUtil.create("div", "panel detail-card");
+      div.innerHTML = `<div id="acDetailsBox"></div>`;
+      return div;
+    };
+    acDetailControl.addTo(map);
+
+    const hexDetailControl = L.control({ position: "bottomright" });
+    hexDetailControl.onAdd = function () {
+      const div = L.DomUtil.create("div", "panel detail-card");
+      div.innerHTML = `<div id="hexDetailsBox"></div>`;
+      return div;
+    };
+    hexDetailControl.addTo(map);
+
+    const yearSelect = document.getElementById("yearSelect");
+    const viewSelect = document.getElementById("viewSelect");
+    const partySelect = document.getElementById("partySelect");
+    const partyRow = document.getElementById("partyRow");
+    const legendBox = document.getElementById("legendBox");
+    const acDetailsBox = document.getElementById("acDetailsBox");
+    const hexDetailsBox = document.getElementById("hexDetailsBox");
+    const clearSelectionBtn = document.getElementById("clearSelectionBtn");
+
+    payload.meta.years.forEach(year => {
+      const option = document.createElement("option");
+      option.value = year;
+      option.textContent = year;
+      if (year === currentYear) option.selected = true;
+      yearSelect.appendChild(option);
+    });
+
+    yearSelect.addEventListener("change", () => {
+      currentYear = yearSelect.value;
+      refreshPartyOptions();
+      refreshMapState();
+    });
+
+    viewSelect.addEventListener("change", () => {
+      currentView = viewSelect.value;
+      partyRow.style.display = currentView === "party_share" ? "block" : "none";
+      refreshMapState();
+    });
+
+    partySelect.addEventListener("change", () => {
+      currentParty = partySelect.value;
+      refreshMapState();
+    });
+
+    clearSelectionBtn.addEventListener("click", () => {
+      selectedHexKey = null;
+      selectedAcCode = null;
+      map.fitBounds(officialAcLayer.getBounds().pad(0.02));
+      refreshMapState();
+    });
+
+    refreshPartyOptions();
+    partyRow.style.display = "none";
+    refreshMapState();
+  </script>
+</body>
+</html>
